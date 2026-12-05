@@ -1,5 +1,5 @@
 import { requireAuth } from '../../../../lib/auth'
-import { LESSONS } from '../../../../lib/db'
+import { LESSONS, COURSES } from '../../../../lib/db'
 import { getUser, updateUser } from '../../../../lib/users-store'
 
 async function handler(req, res) {
@@ -16,8 +16,9 @@ async function handler(req, res) {
   const today = new Date().toISOString().split('T')[0]
   await updateUser(req.user.username, { progress, lastActiveAt: today })
 
-  const completed = Object.values(progress).filter(Boolean).length
-  const total = LESSONS.length
+  const courseIds = (COURSES[user.allowedCourse] || COURSES.starter).lessons
+  const completed = courseIds.filter(id => progress[id]).length
+  const total = courseIds.length
   const percentage = Math.round((completed / total) * 100)
 
   return res.status(200).json({

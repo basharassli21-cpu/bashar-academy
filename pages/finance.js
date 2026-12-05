@@ -64,6 +64,7 @@ const COURSE_OPTIONS = [
   { value:'elite',        labelAr:'الباقة الكاملة (Elite)',       labelEn:'Elite Package',        icon:'👑' },
   { value:'professional', labelAr:'الباقة المتوسطة (Professional)', labelEn:'Professional Package', icon:'⚡' },
   { value:'starter',      labelAr:'باقة التنفيذ (Starter)',        labelEn:'Starter Package',      icon:'🚀' },
+  { value:'aifilm',       labelAr:'صناعة الأفلام بالذكاء الاصطناعي', labelEn:'AI Filmmaking',        icon:'🎬' },
 ]
 const T = {
   ar: {

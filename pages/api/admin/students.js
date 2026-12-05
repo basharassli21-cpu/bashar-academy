@@ -15,7 +15,7 @@ async function writeAuditLog(actorUsername, action, targetUsername, details) {
   } catch { /* table may not exist yet — run scripts/migrate-improvements.js */ }
 }
 
-const VALID_COURSES = ['elite', 'professional', 'starter']
+const VALID_COURSES = ['elite', 'professional', 'starter', 'aifilm']
 
 async function handler(req, res) {
 

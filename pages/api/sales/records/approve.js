@@ -29,7 +29,7 @@ async function handler(req, res) {
     const normalized = normalizeJordanPhone(sale.student_phone)
     if (!normalized) return res.status(400).json({ error: 'رقم الهاتف غير صالح' })
 
-    const packageToAllowedCourse = { elite: 'elite', professional: 'professional', starter: 'starter' }
+    const packageToAllowedCourse = { elite: 'elite', professional: 'professional', starter: 'starter', aifilm: 'aifilm' }
     const allowedCourse = packageToAllowedCourse[sale.package_name] || 'starter'
 
     const existingUser = await getUser(normalized)

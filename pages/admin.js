@@ -36,7 +36,17 @@ const COURSE_OPTIONS = [
   { value: 'elite',        labelAr: 'الباقة الكاملة (Elite)',   labelEn: 'Elite',        icon: '👑', color: '#4ADE80' },
   { value: 'professional', labelAr: 'الباقة المتوسطة (Professional)', labelEn: 'Professional', icon: '⚡', color: '#A78BFA' },
   { value: 'starter',      labelAr: 'باقة التنفيذ (Starter)',   labelEn: 'Starter',      icon: '🚀', color: '#34D399' },
+  { value: 'aifilm',       labelAr: 'دورة صناعة الأفلام بالذكاء الاصطناعي', labelEn: 'AI Filmmaking', icon: '🎬', color: '#F6AD55' },
 ]
+
+// A student's progress counts only the lessons of their own course: AI-film
+// lessons carry course 'aifilm'; the eBay lessons have no course field.
+function progressOf(student, lessons) {
+  const own = lessons.filter(l => student.allowedCourse === 'aifilm' ? l.course === 'aifilm' : !l.course)
+  const done = own.filter(l => student.progress?.[l.id]).length
+  const total = own.length
+  return { done, total, pct: total ? Math.round((done / total) * 100) : 0 }
+}
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 function daysSince(dateStr) {
@@ -102,8 +112,7 @@ function exportStudentsCSV(students, lessons, lang) {
     : ['Name', 'Username', 'Phone', 'Course', 'Progress %', 'Lessons Done', 'Joined At']
 
   const rows = students.map(s => {
-    const done = Object.values(s.progress || {}).filter(Boolean).length
-    const pct  = totalLessons ? Math.round((done / totalLessons) * 100) : 0
+    const { done, pct, total: totalLessons } = progressOf(s, lessons)
     const cm   = COURSE_OPTIONS.find(c => c.value === s.allowedCourse)
     const courseLabel = cm ? (lang === 'ar' ? cm.labelAr : cm.labelEn) : '-'
     // منع تحويل رقم الهاتف إلى صيغة علمية في Excel
@@ -136,8 +145,8 @@ function exportStudentsPDF(students, lessons, lang) {
   const totalLessons = lessons.length
   const total = students.length
   const active = students.filter(s => Object.values(s.progress || {}).some(Boolean)).length
-  const completed = students.filter(s => totalLessons > 0 && Object.values(s.progress || {}).filter(Boolean).length === totalLessons).length
-  const avgProgress = total ? Math.round(students.reduce((a, s) => a + Object.values(s.progress || {}).filter(Boolean).length, 0) / total / (totalLessons || 1) * 100) : 0
+  const completed = students.filter(s => progressOf(s, lessons).pct === 100).length
+  const avgProgress = total ? Math.round(students.reduce((a, s) => a + progressOf(s, lessons).pct, 0) / total) : 0
   const totalNotes = students.reduce((a, s) => a + Object.keys(s.notes || {}).length, 0)
   const newThisMonth = students.filter(s => daysSince(s.joinedAt) <= 30).length
   const inactive = students.filter(s => daysSince(s.joinedAt) >= 14 && Object.values(s.progress || {}).filter(Boolean).length === 0).length
@@ -153,8 +162,7 @@ function exportStudentsPDF(students, lessons, lang) {
   ]
 
   const rows = students.map(s => {
-    const done = Object.values(s.progress || {}).filter(Boolean).length
-    const pct  = totalLessons ? Math.round((done / totalLessons) * 100) : 0
+    const { done, pct, total: totalLessons } = progressOf(s, lessons)
     const cm   = COURSE_OPTIONS.find(c => c.value === s.allowedCourse)
     const courseLabel = cm ? (lang === 'ar' ? cm.labelAr : cm.labelEn) : '-'
     const color = pct >= 70 ? '#2ECC71' : pct >= 40 ? '#C9A84C' : '#FC8181'
@@ -209,9 +217,7 @@ function exportStudentsPDF(students, lessons, lang) {
 
 // ─── Certificate generator ──────────────────────────────────────────────────
 function openCertificate(student, lessons, lang) {
-  const totalLessons = lessons.length
-  const done = Object.values(student.progress || {}).filter(Boolean).length
-  const pct  = totalLessons ? Math.round((done / totalLessons) * 100) : 0
+  const { done, pct, total: totalLessons } = progressOf(student, lessons)
   const isComplete = pct === 100
   const dateStr = new Date().toLocaleDateString(lang === 'ar' ? 'ar' : 'en', { year: 'numeric', month: 'long', day: 'numeric' })
 
@@ -367,9 +373,9 @@ function AnalyticsTab({ students, lessons, lang, mounted }) {
 
   const totalLessons  = lessons.length
   const withProgress  = students.filter(s => Object.values(s.progress || {}).some(Boolean))
-  const completed     = students.filter(s => totalLessons > 0 && Object.values(s.progress || {}).filter(Boolean).length === totalLessons)
+  const completed     = students.filter(s => progressOf(s, lessons).pct === 100)
   const avgProgress   = students.length
-    ? Math.round(students.reduce((a, s) => a + Object.values(s.progress || {}).filter(Boolean).length, 0) / students.length / totalLessons * 100)
+    ? Math.round(students.reduce((a, s) => a + progressOf(s, lessons).pct, 0) / students.length)
     : 0
   const retention     = students.length ? Math.round((withProgress.length / students.length) * 100) : 0
 
@@ -653,9 +659,7 @@ function NotesModal({ student, lessons, lang, onClose }) {
 // ─── Student Detail Modal ───────────────────────────────────────────────────
 function StudentDetailModal({ student, lessons, lang, onClose, onChangeCourse, onDelete }) {
   const C = usePalette()
-  const totalLessons = lessons.length
-  const done = Object.values(student.progress || {}).filter(Boolean).length
-  const pct  = totalLessons ? Math.round((done / totalLessons) * 100) : 0
+  const { done, pct, total: totalLessons } = progressOf(student, lessons)
   const cm   = COURSE_OPTIONS.find(c => c.value === student.allowedCourse)
   const noteEntries = Object.entries(student.notes || {}).filter(([, v]) => v?.trim())
   const days = daysSince(student.joinedAt)
@@ -1956,8 +1960,7 @@ export default function AdminPage({ initialStudents, initialLessons, adminUser }
               {students.length === 0
                 ? <div style={{ textAlign: 'center', padding: '48px', color: C.silver }}><div style={{ fontSize: '48px', marginBottom: '12px' }}>👥</div><p>{lang === 'ar' ? 'لا يوجد طلاب' : 'No students yet'}</p></div>
                 : filteredStudents.map(student => {
-                  const done = Object.values(student.progress || {}).filter(Boolean).length
-                  const pct  = totalLessons ? Math.round((done / totalLessons) * 100) : 0
+                  const { done, pct, total: studentTotal } = progressOf(student, initialLessons)
                   const noteCount = Object.keys(student.notes || {}).length
                   const cm = COURSE_OPTIONS.find(c => c.value === student.allowedCourse)
                   const isSelected = selectedStudents.has(student.username)
@@ -1992,7 +1995,7 @@ export default function AdminPage({ initialStudents, initialLessons, adminUser }
                         </div>
                         <div style={{ textAlign: 'center', flexShrink: 0 }}>
                           <div style={{ fontSize: '22px', fontWeight: '900', color: C.gold, lineHeight: 1 }}>{pct}%</div>
-                          <div style={{ fontSize: '10px', color: C.silver, marginTop: '2px' }}>{done}/{totalLessons}</div>
+                          <div style={{ fontSize: '10px', color: C.silver, marginTop: '2px' }}>{done}/{studentTotal}</div>
                         </div>
                       </div>
                       <div style={{ height: '6px', background: C.lk30, borderRadius: '999px', overflow: 'hidden', marginBottom: '12px' }}>
@@ -2145,6 +2148,6 @@ export async function getServerSideProps({ req }) {
       notes: u.notes || {}, allowedCourse: u.allowedCourse || null, joinedAt: u.joinedAt || '',
       subscriptionType: u.subscriptionType || 'permanent', subscriptionExpiry: u.subscriptionExpiry || null,
     }))
-  const lessons = LESSONS.map(({ id, title, duration, free }) => ({ id, title, duration, free }))
+  const lessons = LESSONS.map(({ id, title, duration, free, course }) => ({ id, title, duration, free, course: course || null }))
   return { props: { initialStudents: students, initialLessons: lessons, adminUser: { username: session.username, name: user.name, avatar: user.avatar || '', photo: user.photo || '' } } }
 }

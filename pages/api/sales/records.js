@@ -21,7 +21,7 @@ async function ensureStudentAccount(normalizedPhone, studentName, packageName) {
     return { username: normalizedPhone, created: false, existing: true }
   }
 
-  const packageToAllowedCourse = { elite: 'elite', professional: 'professional', starter: 'professional' }
+  const packageToAllowedCourse = { elite: 'elite', professional: 'professional', starter: 'professional', aifilm: 'aifilm' }
   const allowedCourse = packageToAllowedCourse[packageName] || 'professional'
 
   const passwordHash = await hashPassword(normalizedPhone)
@@ -124,7 +124,7 @@ async function handler(req, res) {
     if (!packageName) return res.status(400).json({ error: 'الباقة مطلوبة' })
     if (!proofImageUrl) return res.status(400).json({ error: 'صورة الإثبات مطلوبة' })
 
-    const validPackages = ['elite', 'professional', 'starter']
+    const validPackages = ['elite', 'professional', 'starter', 'aifilm']
     if (!validPackages.includes(packageName)) return res.status(400).json({ error: 'باقة غير صالحة' })
 
     const amounts = resolveSaleAmounts({ amountPaid, deposit })

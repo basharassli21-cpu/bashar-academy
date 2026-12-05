@@ -28,6 +28,7 @@ const PACKAGES = [
   { value:'elite',        labelAr:'Elite — الباقة الكاملة',        labelEn:'Elite'        },
   { value:'professional', labelAr:'Professional — الباقة المتوسطة', labelEn:'Professional' },
   { value:'starter',      labelAr:'Starter — باقة التنفيذ',         labelEn:'Starter'      },
+  { value:'aifilm',       labelAr:'🎬 دورة صناعة الأفلام بالذكاء الاصطناعي', labelEn:'AI Filmmaking' },
 ]
 const PAYMENT_METHODS = [
   { value:'bank_transfer', labelAr:'تحويل بنكي' },

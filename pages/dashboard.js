@@ -180,7 +180,9 @@ function WelcomeBanner({ user, lang, lastLesson, onContinue }) {
             <span style={{ color: C.gold }}>{user.name.split(' ')[0]}</span>
           </h1>
           <p style={{ color: C.silver, fontSize: '13px' }}>
-            {lang === 'ar' ? 'أنت في المسار الصحيح نحو احتراف البيع على eBay' : "You're on the right track to mastering eBay"}
+            {user.allowedCourse === 'aifilm'
+              ? (lang === 'ar' ? 'أنت في المسار الصحيح نحو احتراف صناعة الأفلام بالذكاء الاصطناعي' : "You're on the right track to mastering AI filmmaking")
+              : (lang === 'ar' ? 'أنت في المسار الصحيح نحو احتراف البيع على eBay' : "You're on the right track to mastering eBay")}
           </p>
         </div>
         {lastLesson && (
