@@ -245,19 +245,25 @@ function HomeDashboard({ C, employeeName }) {
         <StatCard C={C} label="Revenue This Year"  value={fmtMoney(stats.revenueThisYear)}  accent="emerald" icon="🗓" />
       </div>
 
-      {empInfo?.monthlyTarget > 0 && (
+      {empInfo?.hasTarget && (
         <div style={{ background:C.g10, border:`1px solid ${C.g20}`, borderRadius:16, padding:'18px 22px', marginBottom:24 }}>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10 }}>
-            <span style={{ color:C.white, fontWeight:700, fontSize:14 }}>🎯 الهدف الشهري</span>
+            <span style={{ color:C.white, fontWeight:700, fontSize:14 }}>🎯 تارجت الشهر — المبلغ المقبوض</span>
             <span style={{ color:C.gold, fontWeight:900, fontSize:16 }}>
-              {fmtMoney(stats.revenueThisMonth)} <span style={{ color:C.silver, fontWeight:400, fontSize:13 }}>/ {fmtMoney(empInfo.monthlyTarget)}</span>
+              {fmtMoney(empInfo.collectedThisMonth)} <span style={{ color:C.silver, fontWeight:400, fontSize:13 }}>/ {fmtMoney(empInfo.monthlyTarget)}</span>
             </span>
           </div>
           <ProgressBar C={C} pct={empInfo.targetProgress} />
-          <div style={{ display:'flex', justifyContent:'space-between', marginTop:6 }}>
+          <div style={{ display:'flex', justifyContent:'space-between', marginTop:6, flexWrap:'wrap', gap:8 }}>
             <span style={{ color:C.silver, fontSize:11 }}>{empInfo.targetProgress}%</span>
-            <span style={{ color:C.silver, fontSize:11 }}>متبقي: {fmtMoney(Math.max(0, empInfo.monthlyTarget - stats.revenueThisMonth))}</span>
+            <span style={{ color:C.silver, fontSize:11 }}>
+              {empInfo.remainingToTarget > 0 ? `متبقي للتارجت: ${fmtMoney(empInfo.remainingToTarget)}` : `✅ حققت التارجت — عمولتك المتوقعة: ${fmtMoney(empInfo.projectedCommission)}`}
+            </span>
           </div>
+          {empInfo.pendingApproval > 0 && (
+            <div style={{ color:C.silver, fontSize:11, marginTop:8 }}>⏳ مبيعات بانتظار اعتماد الإدارة: {fmtMoney(empInfo.pendingApproval)} (بتنحسب بالتارجت بعد الاعتماد)</div>
+          )}
+          <div style={{ color:C.silver, fontSize:10, marginTop:6, opacity:0.8 }}>العمولة 12% من كل المقبوض بالشهر عند الوصول لـ {fmtMoney(empInfo.monthlyTarget)} — أقل من هيك ما في عمولة.</div>
         </div>
       )}
 
@@ -1005,17 +1011,18 @@ function AdminDashboard({ C }) {
           </div>
           <table style={{ width:'100%', borderCollapse:'collapse' }}>
             <thead><tr style={{ background:C.g15 }}>
-              {['الاسم','الإيراد','المكالمات','الهدف','التقدم'].map(h=><th key={h} style={{ padding:'9px 14px', color:C.silver, fontSize:11, fontWeight:700, textAlign:'right' }}>{h}</th>)}
+              {['الاسم','المبيعات','المقبوض','المكالمات','العمولة المتوقعة','التارجت (1000)'].map(h=><th key={h} style={{ padding:'9px 14px', color:C.silver, fontSize:11, fontWeight:700, textAlign:'right' }}>{h}</th>)}
             </tr></thead>
             <tbody>
               {(data.employeeStats||[]).length===0
-                ? <tr><td colSpan={5} style={{ padding:24, textAlign:'center', color:C.silver }}>لا يوجد موظفون</td></tr>
+                ? <tr><td colSpan={6} style={{ padding:24, textAlign:'center', color:C.silver }}>لا يوجد موظفون</td></tr>
                 : (data.employeeStats||[]).map(emp=>(
                   <tr key={emp.id} style={{ borderTop:`1px solid ${C.g15}` }}>
                     <td style={{ padding:'11px 14px', color:C.white, fontSize:13, fontWeight:600 }}>{emp.name}</td>
                     <td style={{ padding:'11px 14px', color:C.gold, fontSize:13, fontWeight:700 }}>{fmtMoney(emp.revenueMonth)}</td>
+                    <td style={{ padding:'11px 14px', color:C.white, fontSize:13, fontWeight:700 }}>{fmtMoney(emp.collectedThisMonth||0)}</td>
                     <td style={{ padding:'11px 14px', color:C.silver, fontSize:13 }}>{emp.callsMonth}</td>
-                    <td style={{ padding:'11px 14px', color:C.silver, fontSize:12 }}>{emp.monthlyTarget>0?fmtMoney(emp.monthlyTarget):'—'}</td>
+                    <td style={{ padding:'11px 14px', color:emp.projectedCommission>0?C.gold:C.silver, fontSize:12 }}>{emp.hasTarget?fmtMoney(emp.projectedCommission||0):'—'}</td>
                     <td style={{ padding:'11px 14px', minWidth:120 }}>
                       {emp.monthlyTarget>0 ? (<>
                         <ProgressBar C={C} pct={emp.targetProgress} />
@@ -1523,11 +1530,6 @@ function AdminEmployeesPage({ C, onEmployeesChange }) {
     await load()
   }
 
-  async function updateTarget(id, target) {
-    await fetch('/api/admin/employees', { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id, monthlyTarget:Number(target) }) })
-    await load()
-  }
-
   const inp = { background:C.g10, border:`1px solid ${C.g20}`, borderRadius:8, padding:'9px 12px', color:C.white, fontSize:13, fontFamily:'inherit', outline:'none', boxSizing:'border-box', width:'100%' }
 
   return (
@@ -1544,7 +1546,7 @@ function AdminEmployeesPage({ C, onEmployeesChange }) {
             <div><label style={{ color:C.silver, fontSize:11, display:'block', marginBottom:4 }}>الاسم الكامل *</label><input style={inp} value={form.name} onChange={e=>setForm({...form,name:e.target.value})} required /></div>
             <div><label style={{ color:C.silver, fontSize:11, display:'block', marginBottom:4 }}>اسم المستخدم *</label><input style={{ ...inp, direction:'ltr' }} value={form.username} onChange={e=>setForm({...form,username:e.target.value})} required /></div>
             <div><label style={{ color:C.silver, fontSize:11, display:'block', marginBottom:4 }}>كلمة المرور (12+ حرف)</label><input type="password" style={{ ...inp, direction:'ltr' }} value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required /></div>
-            <div><label style={{ color:C.silver, fontSize:11, display:'block', marginBottom:4 }}>الهدف الشهري (JOD)</label><input type="number" style={inp} value={form.monthlyTarget} onChange={e=>setForm({...form,monthlyTarget:Number(e.target.value)})} min="0" placeholder="مثال: 5000" /></div>
+            <div style={{ color:C.silver, fontSize:11, alignSelf:'end', paddingBottom:10 }}>🎯 التارجت ثابت لكل الموظفين: 1000 دينار مقبوض شهرياً</div>
             {error && <div style={{ gridColumn:'1/-1', color:C.red, fontSize:12, padding:'6px 10px', background:`${C.red}15`, borderRadius:8 }}>{error}</div>}
             <div style={{ gridColumn:'1/-1', display:'flex', gap:10, justifyContent:'flex-end' }}>
               <button type="button" onClick={()=>setShowForm(false)} style={{ padding:'8px 18px', borderRadius:8, background:'none', border:`1px solid ${C.g30}`, color:C.silver, fontSize:13, cursor:'pointer' }}>إلغاء</button>
@@ -1581,23 +1583,19 @@ function AdminEmployeesPage({ C, onEmployeesChange }) {
                 </div>
               </div>
 
-              {/* Target */}
-              <div>
-                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
-                  <span style={{ color:C.silver, fontSize:11 }}>الهدف الشهري (JOD)</span>
-                  <span style={{ color:C.gold, fontSize:12, fontWeight:700 }}>{emp.stats?.targetProgress||0}%</span>
+              {/* Target — fixed 1,000 JOD collected per month */}
+              {emp.stats?.hasTarget ? (
+                <div>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
+                    <span style={{ color:C.silver, fontSize:11 }}>المقبوض {fmtMoney(emp.stats?.collectedThisMonth||0)} / {fmtMoney(emp.stats?.monthlyTarget||0)}</span>
+                    <span style={{ color:C.gold, fontSize:12, fontWeight:700 }}>{emp.stats?.targetProgress||0}%</span>
+                  </div>
+                  <ProgressBar C={C} pct={emp.stats?.targetProgress||0} />
+                  <div style={{ color:C.silver, fontSize:11, marginTop:6 }}>العمولة المتوقعة: <b style={{ color:C.gold }}>{fmtMoney(emp.stats?.projectedCommission||0)}</b></div>
                 </div>
-                <ProgressBar C={C} pct={emp.stats?.targetProgress||0} />
-                <div style={{ display:'flex', alignItems:'center', gap:8, marginTop:8 }}>
-                  <input type="number" min="0"
-                    defaultValue={emp.monthly_target||0}
-                    onBlur={e=>updateTarget(emp.id, e.target.value)}
-                    style={{ flex:1, background:C.g20, border:`1px solid ${C.g30}`, borderRadius:8, padding:'6px 10px', color:C.white, fontSize:12, fontFamily:'inherit', outline:'none' }}
-                    placeholder="الهدف (JOD)"
-                  />
-                  <span style={{ color:C.silver, fontSize:11 }}>JOD</span>
-                </div>
-              </div>
+              ) : (
+                <div style={{ color:C.silver, fontSize:11 }}>حساب الإدارة — بدون تارجت أو عمولة</div>
+              )}
             </div>
           ))}
         </div>
@@ -1820,6 +1818,7 @@ function AdminSalesPage({ C, employees, onPendingCountChange }) {
       const r = await fetch('/api/sales/records/approve', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id, action:'approve' }) })
       const d = await r.json()
       if (!r.ok) { alert(d.error||'خطأ في الموافقة'); return }
+      if (d.financeError) alert('⚠️ تم اعتماد البيعة لكن لم تُسجَّل بالمالية:\n' + d.financeError + '\n\nسجّلها يدوياً من صفحة المالية ← Sales.')
       setApproveResult({ type:'approve', sale: pendingSales.find(s=>s.id===id), account: d.studentAccount })
       await loadPending()
       await loadRecords()

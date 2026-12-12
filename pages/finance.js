@@ -457,12 +457,14 @@ function DashboardTab({ C }) {
 
       {/* KPI Grid */}
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))', gap:16, marginBottom:8 }}>
-        <KpiCard label="Total Revenue"    value={fmt(kpis.totalRevenue)}   icon="💰" color={C.gold}   C={C} sub={`${kpis.salesCount} sales`} />
+        <KpiCard label="Revenue (net)"    value={fmt(kpis.totalRevenue)}   icon="💰" color={C.gold}   C={C} sub={`${kpis.salesCount} sales`} />
+        <KpiCard label="Cash Collected"   value={fmt(kpis.cashCollected)}  icon="💵" color={C.gold}   C={C} sub="قبض − مرتجعات بالفترة" />
+        <KpiCard label="Cash & Bank"      value={fmt(kpis.cashBalance)}    icon="🏦" color={C.gold}   C={C} sub="الرصيد الحالي من الدفتر" />
         <KpiCard label="Total Expenses"   value={fmt(kpis.totalExpenses)}  icon="📋" color={C.red}    C={C} />
         <KpiCard label="Net Profit"       value={fmt(kpis.netProfit)}      icon="📈" color={kpis.netProfit >= 0 ? C.gold : C.red} C={C}
           sub={`Margin: ${kpis.totalRevenue > 0 ? fmtPct(kpis.netProfit / kpis.totalRevenue * 100) : '0%'}`} />
-        <KpiCard label="Pending Payments" value={fmt(kpis.pendingPayments)} icon="⏳" color={C.yellow}  C={C} sub={`${kpis.pendingCount} invoices`} />
-        <KpiCard label="Commissions Due"  value={fmt(kpis.pendingCommissions)} icon="⚡" color={C.purple} C={C} />
+        <KpiCard label="Receivables" value={fmt(kpis.pendingPayments)} icon="⏳" color={C.yellow}  C={C} sub={`${kpis.pendingCount} invoices`} />
+        <KpiCard label="Commissions Payable"  value={fmt(kpis.pendingCommissions)} icon="⚡" color={C.purple} C={C} />
         <KpiCard label="Withdrawals"      value={fmt(kpis.outstandingWithdrawals)} icon="🏦" color={C.blue} C={C} sub={`${kpis.withdrawalCount} pending`} />
         <KpiCard label="Monthly Growth"   value={(g >= 0 ? '+' : '') + fmtPct(g)} icon="📊"
           color={g >= 0 ? C.gold : C.red} C={C} />
@@ -804,6 +806,11 @@ function PrintInvoiceModal({ sale, currency, onCurrencyChange, onClose }) {
 }
 
 // ─── Sales Tab ────────────────────────────────────────────────────────────
+// Money on a sale moves only through events that each post a journal entry:
+// collection (DR cash / CR receivables), refund (DR sales returns / CR cash) and
+// cancelling an uncollected balance (DR sales returns / CR receivables).
+const todayISO = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Amman' }).format(new Date())
+
 function SalesTab({ C }) {
   const [sales, setSales] = useState([])
   const [total, setTotal] = useState(0)
@@ -817,17 +824,20 @@ function SalesTab({ C }) {
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
-  const [editModal, setEditModal] = useState(null)
+  const [action, setAction] = useState(null) // { mode: 'info'|'payment'|'refund'|'writeoff', sale, form }
   const [printSale, setPrintSale] = useState(null)
   const [printCurrency, setPrintCurrency] = useState('JOD')
   const [msg, setMsg] = useState('')
-  const [form, setForm] = useState({
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const emptyForm = () => ({
     customerName:'', customerEmail:'', customerPhone:'', customerCountry:'',
     employeeId:'', productType:'course', productName:'',
-    subtotal:'', discountAmount:'0', taxAmount:'0', total:'',
-    currency:'JOD', paymentMethod:'stripe', paymentStatus:'paid',
-    source:'', notes:'', saleDate: new Date().toISOString().split('T')[0],
+    subtotal:'', discountAmount:'0', total:'', amountPaid:'',
+    paymentMethod:'bank', paymentStatus:'paid',
+    source:'', notes:'', saleDate: todayISO(),
   })
+  const [form, setForm] = useState(emptyForm)
 
   const loadEmployees = useCallback(async () => {
     const r = await fetch('/api/finance/sales?employees=1')
@@ -854,83 +864,106 @@ function SalesTab({ C }) {
   useEffect(() => { loadEmployees(); loadSales() }, [loadEmployees, loadSales])
 
   const setF = k => v => setForm(f => ({ ...f, [k]: v }))
-
-  const calcTotal = (s, d, t) => {
-    const sub = parseFloat(s) || 0
-    const disc = parseFloat(d) || 0
-    const tax = parseFloat(t) || 0
-    return (sub - disc + tax).toFixed(2)
-  }
+  const calcTotal = (s, d) => Math.max(0, (parseFloat(s) || 0) - (parseFloat(d) || 0)).toFixed(3)
 
   async function submitSale() {
-    const total = calcTotal(form.subtotal, form.discountAmount, form.taxAmount)
-    const payload = { ...form, total, subtotal: form.subtotal || total }
+    setErr('')
+    const totalAmt = calcTotal(form.subtotal, form.discountAmount)
+    const payload = { ...form, total: totalAmt, subtotal: form.subtotal || totalAmt }
+    setBusy(true)
     const r = await fetch('/api/finance/sales', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) })
-    const d = await r.json()
-    if (r.ok) {
-      setModalOpen(false)
-      setMsg('تم إنشاء البيع — يمكنك طباعة الفاتورة الآن')
-      loadSales()
-      // Auto-open invoice for the newly created sale
-      if (d.sale) { setPrintSale(d.sale); setPrintCurrency(d.sale.currency || 'JOD') }
-    } else setMsg(d.error || 'Error')
+    const d = await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r.ok) { setErr(d.error || 'Error'); return }
+    setModalOpen(false); setForm(emptyForm())
+    setMsg(`تم تسجيل البيعة ${d.sale?.invoice_number || ''} وترحيل قيدها`)
+    loadSales()
+    if (d.sale) { setPrintSale(d.sale); setPrintCurrency('JOD') }
   }
 
-  async function updateSale() {
-    if (!editModal) return
-    const r = await fetch('/api/finance/sales', { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(editModal) })
-    if (r.ok) { setEditModal(null); setMsg('Updated'); loadSales() }
+  async function openAction(mode, sale) {
+    setErr('')
+    const r = await fetch(`/api/finance/sales?id=${sale.id}`)
+    const d = await r.json().catch(() => ({}))
+    const full = d.sale || sale
+    const due = parseFloat(full.balance_due) || 0
+    const refundable = (parseFloat(full.amount_paid) || 0) - (parseFloat(full.refund_amount) || 0)
+    setAction({ mode, sale: full, form: {
+      amount: mode === 'payment' ? String(due) : mode === 'refund' ? String(refundable) : '',
+      date: todayISO(), method: full.payment_method || 'bank', reason: '', reference: '',
+      customerName: full.customer_name || '', customerPhone: full.customer_phone || '', notes: full.notes || '',
+    } })
+  }
+  const setAF = k => v => setAction(a => ({ ...a, form: { ...a.form, [k]: v } }))
+
+  async function submitAction() {
+    const { mode, sale, form: af } = action
+    const body = mode === 'info'
+      ? { id: sale.id, customerName: af.customerName, customerPhone: af.customerPhone, notes: af.notes }
+      : { id: sale.id, action: mode, amount: af.amount, date: af.date, method: af.method, reason: af.reason, reference: af.reference }
+    setBusy(true); setErr('')
+    const r = await fetch('/api/finance/sales', { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
+    const d = await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r.ok) { setErr(d.error || 'Error'); return }
+    setAction(null)
+    setMsg({ info:'تم حفظ البيانات', payment:'تم تسجيل الدفعة وترحيل قيدها', refund:'تم تسجيل المرتجع وترحيل قيده', writeoff:'تم إلغاء الرصيد المتبقي بقيد' }[mode])
+    loadSales()
   }
 
-  async function deleteSale(id) {
-    if (!confirm('Mark this sale as deleted?')) return
-    await fetch('/api/finance/sales', { method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) })
-    setMsg('Deleted'); loadSales()
+  async function deleteSale(s) {
+    if (!confirm(`حذف البيعة ${s.invoice_number}؟\nسيتم ترحيل قيد عكسي لكل قيودها (لا يُمسح أي قيد). إذا كان للبيعة مقبوضات بشهر مقفل، استخدم «مرتجع» بدل الحذف.`)) return
+    const r = await fetch('/api/finance/sales', { method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id: s.id }) })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok) { alert(d.error || 'Error'); return }
+    setMsg('تم حذف البيعة بقيد عكسي'); loadSales()
   }
 
+  const smallBtn = (bg, color) => ({ background:bg, border:'none', borderRadius:6, padding:'4px 8px', color, fontSize:11, cursor:'pointer', whiteSpace:'nowrap' })
   const cols = [
     { key:'invoice_number', label:'Invoice', render: r => <span style={{ fontFamily:'monospace', color:C.gold, fontSize:12 }}>{r.invoice_number}</span> },
     { key:'customer_name',  label:'Customer' },
     { key:'employee_name',  label:'Employee', render: r => r.employee_name || '—' },
     { key:'product_name',   label:'Product',  render: r => r.product_name || r.product_type },
-    { key:'total',          label:'Amount',   render: r => <span style={{ fontFamily:'monospace', fontWeight:700, color:C.gold }}>{fmt(r.total, r.currency)}</span> },
+    { key:'total',          label:'Price',    render: r => <span style={{ fontFamily:'monospace', fontWeight:700, color:C.ink }}>{fmt(r.total)}</span> },
+    { key:'amount_paid',    label:'Collected', render: r => <span style={{ fontFamily:'monospace', color:C.gold }}>{fmt(r.amount_paid)}</span> },
+    { key:'balance_due',    label:'Due',      render: r => parseFloat(r.balance_due) > 0.0005 ? <span style={{ fontFamily:'monospace', color:C.red }}>{fmt(r.balance_due)}</span> : <span style={{ color:C.muted2 }}>—</span> },
     { key:'payment_status', label:'Status',   render: r => <Badge status={r.payment_status} C={C} /> },
-    { key:'payment_method', label:'Method',   render: r => r.payment_method },
     { key:'sale_date',      label:'Date',     render: r => fmtDate(r.sale_date) },
     { key:'actions', label:'', render: r => (
-      <div style={{ display:'flex', gap:5 }}>
-        <button onClick={e => { e.stopPropagation(); setPrintSale(r); setPrintCurrency(r.currency || 'JOD') }}
-          style={{ background:'rgba(74,222,128,0.08)', border:`1px solid rgba(74,222,128,0.25)`, borderRadius:6, padding:'4px 10px', color:C.gold, fontSize:12, cursor:'pointer' }}
-          title="طباعة الفاتورة">🖨️</button>
-        <button onClick={e => { e.stopPropagation(); setEditModal(r) }}
-          style={{ background:C.g10, border:'none', borderRadius:6, padding:'4px 10px', color:C.muted, fontSize:12, cursor:'pointer' }}>Edit</button>
-        <button onClick={e => { e.stopPropagation(); deleteSale(r.id) }}
-          style={{ background:C.redBg, border:'none', borderRadius:6, padding:'4px 10px', color:C.red, fontSize:12, cursor:'pointer' }}>Del</button>
+      <div style={{ display:'flex', gap:4, flexWrap:'wrap' }}>
+        <button onClick={e => { e.stopPropagation(); setPrintSale(r); setPrintCurrency('JOD') }} style={smallBtn('rgba(74,222,128,0.08)', C.gold)} title="طباعة الفاتورة">🖨️</button>
+        {parseFloat(r.balance_due) > 0.0005 && <button onClick={e => { e.stopPropagation(); openAction('payment', r) }} style={smallBtn(C.g10, C.gold)}>+ دفعة</button>}
+        {parseFloat(r.amount_paid) - parseFloat(r.refund_amount || 0) > 0.0005 && <button onClick={e => { e.stopPropagation(); openAction('refund', r) }} style={smallBtn(C.g10, C.muted)}>مرتجع</button>}
+        {parseFloat(r.balance_due) > 0.0005 && <button onClick={e => { e.stopPropagation(); openAction('writeoff', r) }} style={smallBtn(C.g10, C.muted)}>إلغاء المتبقي</button>}
+        <button onClick={e => { e.stopPropagation(); openAction('info', r) }} style={smallBtn(C.g10, C.muted)}>تعديل</button>
+        <button onClick={e => { e.stopPropagation(); deleteSale(r) }} style={smallBtn(C.redBg, C.red)}>حذف</button>
       </div>
     )},
   ]
+
+  const actionTitle = action && { info:'تعديل بيانات البيعة', payment:'تسجيل دفعة مقبوضة', refund:'مرتجع (استرداد مبلغ للعميل)', writeoff:'إلغاء الرصيد غير المحصّل' }[action.mode]
 
   return (
     <div style={{ padding:28 }}>
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:20 }}>
         <div>
           <div style={{ fontSize:20, fontWeight:800, color:C.ink }}>Sales</div>
-          <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>{fmtN(total)} records</div>
+          <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>{fmtN(total)} records — مبيعات CRM تدخل هنا تلقائياً عند الاعتماد</div>
         </div>
-        <Btn onClick={() => setModalOpen(true)} C={C}>+ New Sale</Btn>
+        <Btn onClick={() => { setErr(''); setModalOpen(true) }} C={C}>+ New Sale</Btn>
       </div>
 
       {msg && <div style={{ padding:'10px 16px', background:C.g10, borderRadius:10, color:C.gold, fontSize:13, marginBottom:16 }}>{msg}</div>}
 
-      {/* Filters */}
       <div style={{ display:'flex', gap:10, marginBottom:18, flexWrap:'wrap' }}>
         <input value={search} onChange={e => { setSearch(e.target.value); setPage(1) }}
-          placeholder="Search invoice, customer, product…"
+          placeholder="Search invoice, customer, phone, product…"
           style={{ flex:1, minWidth:200, padding:'9px 13px', background:C.bg3, border:`1px solid ${C.border}`, borderRadius:10, color:C.ink, fontSize:13 }} />
         <select value={status} onChange={e => { setStatus(e.target.value); setPage(1) }}
           style={{ padding:'9px 13px', background:C.bg3, border:`1px solid ${C.border}`, borderRadius:10, color:C.ink, fontSize:13 }}>
           <option value="">All Status</option>
-          {PAYMENT_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+          {['paid','partial','pending','refunded','cancelled'].map(s => <option key={s} value={s}>{s}</option>)}
         </select>
         <select value={empFilter} onChange={e => { setEmpFilter(e.target.value); setPage(1) }}
           style={{ padding:'9px 13px', background:C.bg3, border:`1px solid ${C.border}`, borderRadius:10, color:C.ink, fontSize:13 }}>
@@ -952,11 +985,11 @@ function SalesTab({ C }) {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="New Sale" C={C} width={640}>
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'0 16px' }}>
           <Input label="Customer Name" value={form.customerName} onChange={setF('customerName')} required C={C} />
-          <Input label="Customer Email" value={form.customerEmail} onChange={setF('customerEmail')} type="email" C={C} />
           <Input label="Customer Phone" value={form.customerPhone} onChange={setF('customerPhone')} C={C} />
+          <Input label="Customer Email" value={form.customerEmail} onChange={setF('customerEmail')} type="email" C={C} />
           <Input label="Country" value={form.customerCountry} onChange={setF('customerCountry')} C={C} />
-          <Input label="Employee" value={form.employeeId} onChange={setF('employeeId')} C={C}
-            options={[{value:'',label:'— None —'},...employees.map(e => ({ value:e.id, label:e.name }))]} />
+          <Input label="Employee (للعمولة)" value={form.employeeId} onChange={setF('employeeId')} C={C}
+            options={employees.map(e => ({ value:e.id, label:e.name }))} />
           <Input label="Product Type" value={form.productType} onChange={v => { setF('productType')(v); setF('productName')('') }} C={C}
             options={PRODUCT_TYPES} />
           {form.productType === 'course' ? (
@@ -971,9 +1004,7 @@ function SalesTab({ C }) {
                     display:'flex', flexDirection:'column', alignItems:'center', gap:6, transition:'all 0.15s',
                   }}>
                     <span style={{ fontSize:22 }}>{co.icon}</span>
-                    <span style={{ fontSize:11, fontWeight:700, color: form.productName === co.value ? C.gold : C.muted, textAlign:'center', lineHeight:1.3 }}>
-                      {co.labelAr}
-                    </span>
+                    <span style={{ fontSize:11, fontWeight:700, color: form.productName === co.value ? C.gold : C.muted, textAlign:'center', lineHeight:1.3 }}>{co.labelAr}</span>
                     <span style={{ fontSize:10, color:C.muted2 }}>{co.labelEn}</span>
                   </button>
                 ))}
@@ -982,34 +1013,64 @@ function SalesTab({ C }) {
           ) : (
             <Input label="Product Name" value={form.productName} onChange={setF('productName')} C={C} style={{ gridColumn:'1/-1' }} />
           )}
-          <Input label="Subtotal (JOD)" value={form.subtotal} onChange={v => { setF('subtotal')(v); setF('total')(calcTotal(v, form.discountAmount, form.taxAmount)) }} type="number" required C={C} />
-          <Input label="Discount" value={form.discountAmount} onChange={v => { setF('discountAmount')(v); setF('total')(calcTotal(form.subtotal, v, form.taxAmount)) }} type="number" C={C} />
-          <Input label="Tax" value={form.taxAmount} onChange={v => { setF('taxAmount')(v); setF('total')(calcTotal(form.subtotal, form.discountAmount, v)) }} type="number" C={C} />
-          <Input label="Total" value={form.total} onChange={setF('total')} type="number" required C={C} />
-          <Input label="Payment Method" value={form.paymentMethod} onChange={setF('paymentMethod')} C={C}
-            options={PAYMENT_METHODS} />
+          <Input label="Price (JOD)" value={form.subtotal} onChange={v => { setF('subtotal')(v); setF('total')(calcTotal(v, form.discountAmount)) }} type="number" required C={C} />
+          <Input label="Discount" value={form.discountAmount} onChange={v => { setF('discountAmount')(v); setF('total')(calcTotal(form.subtotal, v)) }} type="number" C={C} />
+          <Input label="Total (بدون ضريبة — غير مسجلين بضريبة المبيعات)" value={form.total || calcTotal(form.subtotal, form.discountAmount)} onChange={() => {}} type="number" C={C} />
           <Input label="Payment Status" value={form.paymentStatus} onChange={setF('paymentStatus')} C={C}
-            options={PAYMENT_STATUSES} />
+            options={[{ value:'paid', label:'مدفوعة بالكامل' }, { value:'partial', label:'دفعة جزئية (عربون)' }, { value:'pending', label:'غير مدفوعة بعد (ذمة)' }]} />
+          {form.paymentStatus === 'partial' && (
+            <Input label="المبلغ المقبوض الآن" value={form.amountPaid} onChange={setF('amountPaid')} type="number" required C={C} />
+          )}
+          <Input label="Payment Method" value={form.paymentMethod} onChange={setF('paymentMethod')} C={C} options={PAYMENT_METHODS} />
           <Input label="Source" value={form.source} onChange={setF('source')} placeholder="website, whatsapp…" C={C} />
           <Input label="Sale Date" value={form.saleDate} onChange={setF('saleDate')} type="date" C={C} />
         </div>
         <Input label="Notes" value={form.notes} onChange={setF('notes')} C={C} />
-        <Btn onClick={submitSale} C={C}>Create Sale</Btn>
+        {err && <div style={{ color:C.red, fontSize:13, marginBottom:12 }}>{err}</div>}
+        <Btn onClick={submitSale} disabled={busy} C={C}>{busy ? '...' : 'Create Sale'}</Btn>
       </Modal>
 
-      {/* Edit Modal */}
-      <Modal open={!!editModal} onClose={() => setEditModal(null)} title="Edit Sale" C={C}>
-        {editModal && <>
-          <Input label="Payment Status" value={editModal.payment_status} onChange={v => setEditModal(m => ({...m, paymentStatus:v, payment_status:v}))} C={C} options={PAYMENT_STATUSES} />
-          <Input label="Refund Status" value={editModal.refund_status || ''} onChange={v => setEditModal(m => ({...m, refund_status:v}))} C={C} options={['none','partial','full']} />
-          <Input label="Refund Amount" value={editModal.refund_amount || ''} onChange={v => setEditModal(m => ({...m, refund_amount:v}))} type="number" C={C} />
-          <Input label="Refund Reason" value={editModal.refund_reason || ''} onChange={v => setEditModal(m => ({...m, refund_reason:v}))} C={C} />
-          <Input label="Notes" value={editModal.notes || ''} onChange={v => setEditModal(m => ({...m, notes:v}))} C={C} />
-          <Btn onClick={updateSale} C={C}>Save Changes</Btn>
+      {/* Sale action modal */}
+      <Modal open={!!action} onClose={() => setAction(null)} title={actionTitle || ''} C={C}>
+        {action && <>
+          <div style={{ fontSize:12, color:C.muted, marginBottom:14, lineHeight:1.8 }}>
+            <b style={{ color:C.gold, fontFamily:'monospace' }}>{action.sale.invoice_number}</b> — {action.sale.customer_name}<br/>
+            السعر {fmt(action.sale.total)} · المقبوض {fmt(action.sale.amount_paid)} · المسترد {fmt(action.sale.refund_amount || 0)} · المتبقي {fmt(action.sale.balance_due)}
+          </div>
+          {action.mode === 'info' ? <>
+            <Input label="Customer Name" value={action.form.customerName} onChange={setAF('customerName')} C={C} />
+            <Input label="Customer Phone" value={action.form.customerPhone} onChange={setAF('customerPhone')} C={C} />
+            <Input label="Notes" value={action.form.notes} onChange={setAF('notes')} C={C} />
+            <div style={{ fontSize:11, color:C.muted2, marginBottom:12 }}>المبالغ لا تُعدَّل مباشرة — استخدم «دفعة» أو «مرتجع» أو «إلغاء المتبقي» حتى يكون لكل تغيير قيد.</div>
+          </> : <>
+            {action.mode !== 'writeoff' && <Input label="المبلغ (JOD)" value={action.form.amount} onChange={setAF('amount')} type="number" required C={C} />}
+            <Input label="التاريخ" value={action.form.date} onChange={setAF('date')} type="date" C={C} />
+            {action.mode !== 'writeoff' && <Input label="الطريقة / الحساب" value={action.form.method} onChange={setAF('method')} C={C} options={PAYMENT_METHODS} />}
+            {action.mode === 'payment' && <Input label="رقم المرجع (اختياري)" value={action.form.reference} onChange={setAF('reference')} C={C} />}
+            {action.mode !== 'payment' && <Input label="السبب" value={action.form.reason} onChange={setAF('reason')} C={C} />}
+            <div style={{ fontSize:11, color:C.muted2, marginBottom:12 }}>
+              {action.mode === 'payment' && 'القيد: من ح/ النقدية أو البنك — إلى ح/ الذمم المدينة. يدخل بالمقبوض (التارجت) بشهر تاريخ الدفعة.'}
+              {action.mode === 'refund' && 'القيد: من ح/ مردودات المبيعات — إلى ح/ النقدية أو البنك. ينقص من مقبوض الموظف بشهر المرتجع.'}
+              {action.mode === 'writeoff' && `القيد: من ح/ مردودات المبيعات — إلى ح/ الذمم المدينة بقيمة ${fmt(action.sale.balance_due)}.`}
+            </div>
+          </>}
+          {action.sale.payments?.length > 0 && (
+            <div style={{ marginBottom:14 }}>
+              <div style={{ fontSize:12, color:C.muted, fontWeight:600, marginBottom:6 }}>الحركات المالية</div>
+              {action.sale.payments.map(p => (
+                <div key={p.id} style={{ display:'flex', justifyContent:'space-between', fontSize:12, color:C.ink, padding:'4px 0', borderTop:`1px solid ${C.border}` }}>
+                  <span style={{ fontFamily:'monospace' }}>{p.payment_number}</span>
+                  <span>{p.payment_type === 'refund' ? 'مرتجع' : 'قبض'} · {fmtDate(p.payment_date)}</span>
+                  <span style={{ fontFamily:'monospace', color: p.payment_type === 'refund' ? C.red : C.gold }}>{p.payment_type === 'refund' ? '−' : ''}{fmt(p.amount)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {err && <div style={{ color:C.red, fontSize:13, marginBottom:12 }}>{err}</div>}
+          <Btn onClick={submitAction} disabled={busy} C={C}>{busy ? '...' : 'حفظ'}</Btn>
         </>}
       </Modal>
 
-      {/* Print Invoice Modal */}
       {printSale && (
         <PrintInvoiceModal
           sale={printSale}
@@ -1068,25 +1129,33 @@ function ExpensesTab({ C }) {
     else setMsg(d.error || 'Error')
   }
 
+  async function patchExpense(body, okMsg) {
+    const r = await fetch('/api/finance/expenses', { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
+    const d = await r.json().catch(() => ({}))
+    setMsg(r.ok ? okMsg : (d.error || 'Error')); load()
+  }
+
   async function approve(id) {
-    await fetch('/api/finance/expenses', { method:'PATCH', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ id, approvalStatus:'approved' }) })
-    setMsg('Approved'); load()
+    await patchExpense({ id, approvalStatus:'approved' }, 'تم الاعتماد وترحيل القيد')
+  }
+
+  async function markPaid(r) {
+    if (!confirm(`تسجيل دفع ${r.expense_number} (${fmt(r.total_amount)})؟\nالقيد: من ح/ الذمم الدائنة — إلى ح/ البنك أو النقدية.`)) return
+    await patchExpense({ id: r.id, paymentStatus:'paid' }, 'تم تسجيل الدفع')
   }
 
   async function reject(id) {
     const notes = prompt('Rejection reason:')
     if (!notes) return
-    await fetch('/api/finance/expenses', { method:'PATCH', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ id, approvalStatus:'rejected', approvalNotes:notes }) })
-    setMsg('Rejected'); load()
+    await patchExpense({ id, approvalStatus:'rejected', approvalNotes:notes }, 'تم الرفض')
   }
 
   async function deleteExpense(id, ref) {
     if (!confirm(`حذف المصروف ${ref}؟\nDelete expense ${ref}?`)) return
     const r = await fetch('/api/finance/expenses', { method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) })
-    if (r.ok) { setMsg('تم حذف المصروف'); load() }
-    else setMsg('خطأ في الحذف')
+    const d = await r.json().catch(() => ({}))
+    if (r.ok) { setMsg('تم حذف المصروف بقيد عكسي'); load() }
+    else setMsg(d.error || 'خطأ في الحذف')
   }
 
   const cols = [
@@ -1098,6 +1167,7 @@ function ExpensesTab({ C }) {
     { key:'description',    label:'Description', render: r => <span style={{ maxWidth:160, overflow:'hidden', textOverflow:'ellipsis', display:'block' }}>{r.description || '—'}</span> },
     { key:'total_amount',   label:'Amount',   render: r => <span style={{ fontFamily:'monospace', fontWeight:700, color:C.red }}>{fmt(r.total_amount, r.currency)}</span> },
     { key:'approval_status',label:'Approval', render: r => <Badge status={r.approval_status} C={C} /> },
+    { key:'payment_status', label:'Payment',  render: r => r.payment_status === 'paid' ? <Badge status="paid" C={C} /> : <span style={{ color:C.red, fontSize:11, fontWeight:700 }}>على الحساب</span> },
     { key:'expense_date',   label:'Date',     render: r => fmtDate(r.expense_date) },
     { key:'actions',        label:'', render: r => (
       <div style={{ display:'flex', gap:5 }}>
@@ -1105,6 +1175,9 @@ function ExpensesTab({ C }) {
           <button onClick={e => { e.stopPropagation(); approve(r.id) }} style={{ background:C.g20, border:'none', borderRadius:6, padding:'4px 9px', color:C.gold, fontSize:11, cursor:'pointer', fontWeight:700 }}>✓ Approve</button>
           <button onClick={e => { e.stopPropagation(); reject(r.id) }} style={{ background:C.redBg, border:'none', borderRadius:6, padding:'4px 9px', color:C.red, fontSize:11, cursor:'pointer' }}>✕ Reject</button>
         </>}
+        {r.approval_status === 'approved' && r.payment_status !== 'paid' && (
+          <button onClick={e => { e.stopPropagation(); markPaid(r) }} style={{ background:C.g20, border:'none', borderRadius:6, padding:'4px 9px', color:C.gold, fontSize:11, cursor:'pointer', fontWeight:700 }}>💳 دفع</button>
+        )}
         <button onClick={e => { e.stopPropagation(); deleteExpense(r.id, r.expense_number) }}
           style={{ background:C.redBg, border:`1px solid ${C.red}44`, borderRadius:6, padding:'4px 9px', color:C.red, fontSize:11, cursor:'pointer', fontWeight:700 }}>
           🗑 حذف
@@ -1153,9 +1226,9 @@ function ExpensesTab({ C }) {
           <Input label="Sub-Category" value={form.subCategory} onChange={setF('subCategory')} C={C} />
           <Input label="Vendor" value={form.vendor} onChange={setF('vendor')} required C={C} />
           <Input label="Amount" value={form.amount} onChange={setF('amount')} type="number" required C={C} />
-          <Input label="Tax Amount" value={form.taxAmount} onChange={setF('taxAmount')} type="number" C={C} />
-          <Input label="Currency" value={form.currency} onChange={setF('currency')} C={C}
-            options={[{value:'JOD',label:'JOD — دينار أردني'},{value:'USD',label:'USD'},{value:'AED',label:'AED'},{value:'SAR',label:'SAR'},{value:'EUR',label:'EUR'}]} />
+          <Input label="Tax (جزء من التكلفة — غير قابلة للاسترداد)" value={form.taxAmount} onChange={setF('taxAmount')} type="number" C={C} />
+          <Input label="Payment Status" value={form.paymentStatus} onChange={setF('paymentStatus')} C={C}
+            options={[{ value:'paid', label:'مدفوع الآن' }, { value:'unpaid', label:'على الحساب (يُدفع لاحقاً)' }]} />
           <Input label="Payment Method" value={form.paymentMethod} onChange={setF('paymentMethod')} C={C}
             options={PAYMENT_METHODS} />
           <Input label="Expense Date" value={form.expenseDate} onChange={setF('expenseDate')} type="date" required C={C} />
@@ -1497,174 +1570,193 @@ function WithdrawalsTab({ C }) {
 }
 
 // ─── Commissions Tab ──────────────────────────────────────────────────────
+// Policy (lib/commission-policy.js): target 1,000 JOD of money collected per
+// month; reaching it earns 12% of everything collected that month; below it, 0.
+// The owner's account is excluded. Commissions are accrued at month-end close
+// (DR commission expense / CR commissions payable) and the month is then locked.
 function CommissionsTab({ C }) {
+  const now = new Date()
   const [data, setData] = useState(null)
-  const [rules, setRules] = useState([])
   const [employees, setEmployees] = useState([])
-  const [year, setYear] = useState(new Date().getFullYear())
-  const [month, setMonth] = useState(new Date().getMonth() + 1)
-  const [view, setView] = useState('leaderboard')
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
   const [modalOpen, setModalOpen] = useState(false)
-  const [ruleModal, setRuleModal] = useState(false)
+  const [payModal, setPayModal] = useState(null) // { ids, total }
+  const [selected, setSelected] = useState([])
   const [msg, setMsg] = useState('')
-  const [adjForm, setAdjForm] = useState({ employeeId:'', amount:'', type:'adjustment', reason:'' })
-  const [ruleForm, setRuleForm] = useState({ ruleType:'percentage', rate:'', fixedAmount:'', employeeId:'', notes:'' })
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [adjForm, setAdjForm] = useState({ employeeId:'', amount:'', type:'bonus', reason:'' })
+  const [payForm, setPayForm] = useState({ paymentRef:'', method:'bank', date:'' })
 
   const load = useCallback(async () => {
-    const [d, re, ru] = await Promise.all([
+    const [d, re] = await Promise.all([
       fetch(`/api/finance/commissions?year=${year}&month=${month}`).then(r => r.json()),
       fetch('/api/finance/sales?employees=1').then(r => r.json()),
-      fetch('/api/finance/commissions?rules=1').then(r => r.json()),
     ])
-    setData(d); setEmployees(re.employees || []); setRules(ru.rules || [])
+    setData(d); setEmployees(re.employees || []); setSelected([])
   }, [year, month])
 
   useEffect(() => { load() }, [load])
 
-  const setA = k => v => setAdjForm(f => ({ ...f, [k]: v }))
-  const setR = k => v => setRuleForm(f => ({ ...f, [k]: v }))
+  async function post(body, okMsg) {
+    setBusy(true); setErr('')
+    const r = await fetch('/api/finance/commissions', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
+    const d = await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r.ok) { setErr(d.error || 'Error'); return false }
+    setMsg(okMsg); load(); return true
+  }
 
+  async function closeMonth() {
+    const q = data.sheet.filter(s => s.qualifies)
+    const lines = q.length ? q.map(s => `• ${s.name}: مقبوض ${fmt(s.collected)} → عمولة ${fmt(s.projectedCommission)}`).join('\n') : 'لا يوجد موظف حقق التارجت — لن تُسجَّل عمولات.'
+    if (!confirm(`إقفال شهر ${month}/${year} واحتساب العمولات؟\n\n${lines}\n\nبعد الإقفال لا يمكن تسجيل مقبوضات أو مرتجعات بتاريخ داخل هذا الشهر.`)) return
+    await post({ action:'close', year, month }, `تم إقفال ${month}/${year} وترحيل قيود العمولات`)
+  }
+  async function reopenMonth() {
+    if (!confirm(`إعادة فتح ${month}/${year}؟ سيتم ترحيل قيود عكسية لعمولات هذا الشهر (فقط إذا لم يُصرف منها شيء).`)) return
+    await post({ action:'reopen', year, month }, `تم إعادة فتح ${month}/${year}`)
+  }
   async function submitAdj() {
-    const r = await fetch('/api/finance/commissions', { method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({ ...adjForm, year, month }) })
-    if (r.ok) { setModalOpen(false); setMsg('Adjustment added'); load() }
+    if (await post({ ...adjForm, year, month }, 'تم تسجيل التعديل بقيد')) setModalOpen(false)
   }
-
-  async function submitRule() {
-    const r = await fetch('/api/finance/commissions?rules=1', { method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(ruleForm) })
-    if (r.ok) { setRuleModal(false); setMsg('Rule saved'); load() }
-  }
-
-  async function deleteRule(id) {
-    if (!confirm('Deactivate this rule?')) return
-    await fetch('/api/finance/commissions?rules=1', { method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id }) })
-    load()
+  async function submitPay() {
+    if (await post({ action:'pay', ids: payModal.ids, ...payForm }, 'تم صرف العمولات وترحيل قيد الصرف')) setPayModal(null)
   }
 
   if (!data) return <Spinner C={C} />
+  const p = data.period
+  const pol = data.policy
+  const unpaid = (data.commissions || []).filter(c => c.status !== 'paid' && parseFloat(c.final_amount) > 0)
+  const selTotal = unpaid.filter(c => selected.includes(c.id)).reduce((s, c) => s + parseFloat(c.final_amount), 0)
+  const th = { padding:'10px 14px', fontSize:11, color:C.muted, fontWeight:700, textAlign:'right', borderBottom:`1px solid ${C.border}` }
+  const td = { padding:'10px 14px', fontSize:13, color:C.ink, borderBottom:`1px solid ${C.border}` }
 
   return (
-    <div style={{ padding:28 }}>
-      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:20 }}>
-        <div style={{ fontSize:20, fontWeight:800, color:C.ink }}>Commissions</div>
-        <div style={{ display:'flex', gap:8 }}>
-          <select value={year} onChange={e => setYear(e.target.value)}
+    <div style={{ padding:28 }} dir="rtl">
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:16, flexWrap:'wrap', gap:10 }}>
+        <div>
+          <div style={{ fontSize:20, fontWeight:800, color:C.ink }}>العمولات والتارجت</div>
+          <div style={{ fontSize:12, color:C.muted, marginTop:4 }}>
+            التارجت {fmt(pol.target)} مقبوض شهرياً — عند تحقيقه العمولة {pol.rate * 100}% من كل مقبوض الشهر، وأقل منه لا عمولة. حساب الإدارة مستثنى.
+          </div>
+        </div>
+        <div style={{ display:'flex', gap:8, flexWrap:'wrap' }}>
+          <select value={year} onChange={e => setYear(parseInt(e.target.value))}
             style={{ padding:'8px 12px', background:C.bg3, border:`1px solid ${C.border}`, borderRadius:10, color:C.ink, fontSize:13 }}>
-            {[2024,2025,2026,2027].map(y => <option key={y} value={y}>{y}</option>)}
+            {[2026, 2027, 2028].map(y => <option key={y} value={y}>{y}</option>)}
           </select>
-          <select value={month} onChange={e => setMonth(e.target.value)}
+          <select value={month} onChange={e => setMonth(parseInt(e.target.value))}
             style={{ padding:'8px 12px', background:C.bg3, border:`1px solid ${C.border}`, borderRadius:10, color:C.ink, fontSize:13 }}>
-            {MONTHS.map((m, i) => <option key={i} value={i+1}>{m}</option>)}
+            {MONTHS.map((m, i) => <option key={i} value={i + 1}>{m}</option>)}
           </select>
-          <Btn onClick={() => setModalOpen(true)} C={C} variant="outline">+ Adjustment</Btn>
-          <Btn onClick={() => setRuleModal(true)} C={C}>+ Rule</Btn>
+          <Btn onClick={() => { setErr(''); setModalOpen(true) }} C={C} variant="outline">+ مكافأة / خصم</Btn>
+          {p.closed
+            ? <Btn onClick={reopenMonth} disabled={busy} C={C} variant="ghost">إعادة فتح الشهر</Btn>
+            : <Btn onClick={closeMonth} disabled={busy || !p.canClose} C={C}>{p.canClose ? 'إقفال الشهر واحتساب العمولات' : 'الإقفال متاح بعد انتهاء الشهر'}</Btn>}
         </div>
       </div>
 
-      {msg && <div style={{ padding:'10px 16px', background:C.g10, borderRadius:10, color:C.gold, fontSize:13, marginBottom:16 }}>{msg}</div>}
+      {msg && <div style={{ padding:'10px 16px', background:C.g10, borderRadius:10, color:C.gold, fontSize:13, marginBottom:12 }}>{msg}</div>}
+      {err && <div style={{ padding:'10px 16px', background:C.redBg, borderRadius:10, color:C.red, fontSize:13, marginBottom:12 }}>{err}</div>}
 
-      {/* Summary KPIs */}
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:16, marginBottom:20 }}>
-        <KpiCard label="Total Earned"  value={fmt(data.totals.total)}   icon="⚡" color={C.gold}   C={C} />
-        <KpiCard label="Paid Out"      value={fmt(data.totals.paid)}    icon="✅" color={C.purple} C={C} />
-        <KpiCard label="Pending"       value={fmt(data.totals.pending)} icon="⏳" color={C.yellow} C={C} />
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:14, marginBottom:20 }}>
+        <KpiCard label="حالة الشهر" value={p.closed ? '🔒 مقفل' : '🟢 مفتوح'} sub={p.closed ? `أُقفل ${fmtDate(p.closedAt)} — ${p.closedBy || ''}` : 'العمولات أدناه متوقعة'} icon="📅" color={C.gold} C={C} />
+        <KpiCard label="المقبوض هذا الشهر" value={fmt(data.totals.collected)} sub="قبض − مرتجعات" icon="💵" color={C.gold} C={C} />
+        <KpiCard label={p.closed ? 'العمولات المستحقة' : 'العمولات المتوقعة'} value={fmt(data.totals.total)} icon="🏆" color={C.gold} C={C} />
+        <KpiCard label="المصروف / غير المصروف" value={`${fmt(data.totals.paid)} / ${fmt(data.totals.pending)}`} icon="💳" color={C.gold} C={C} />
       </div>
 
-      {/* View toggle */}
-      <div style={{ display:'flex', gap:6, marginBottom:16 }}>
-        {['leaderboard','rules'].map(v => (
-          <button key={v} onClick={() => setView(v)} style={{
-            padding:'7px 16px', borderRadius:8, fontSize:12, fontWeight:700, cursor:'pointer',
-            background: view === v ? C.gold : C.g10,
-            color: view === v ? C.goldText : C.muted,
-            border: `1px solid ${view === v ? C.gold : C.border}`,
-          }}>{v === 'leaderboard' ? '🏆 Leaderboard' : '⚙️ Rules'}</button>
-        ))}
-      </div>
-
-      {view === 'leaderboard' && (
-        <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:16, overflow:'hidden' }}>
-          <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13 }}>
-            <thead>
-              <tr>
-                {['#','Employee','Sales','Total Commission','Paid','Pending'].map(h => (
-                  <th key={h} style={{ padding:'11px 14px', textAlign:'left', color:C.muted, fontSize:11, fontWeight:700, textTransform:'uppercase', borderBottom:`1px solid ${C.border}` }}>{h}</th>
-                ))}
+      <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:16, overflow:'hidden', marginBottom:20 }}>
+        <table style={{ width:'100%', borderCollapse:'collapse' }}>
+          <thead><tr>
+            {['الموظف','المقبوض','التارجت','التقدم','الحالة', p.closed ? 'العمولة المستحقة' : 'العمولة المتوقعة','المصروف'].map(h => <th key={h} style={th}>{h}</th>)}
+          </tr></thead>
+          <tbody>
+            {data.sheet.length === 0 && <tr><td colSpan={7} style={{ ...td, textAlign:'center', color:C.muted }}>لا يوجد موظفون</td></tr>}
+            {data.sheet.map(s => (
+              <tr key={s.id}>
+                <td style={{ ...td, fontWeight:700 }}>{s.name}</td>
+                <td style={{ ...td, fontFamily:'monospace', color:C.gold }}>{fmt(s.collected)}</td>
+                <td style={{ ...td, color:C.muted }}>{s.hasTarget ? fmt(s.target) : '—'}</td>
+                <td style={{ ...td, minWidth:140 }}>
+                  {s.hasTarget ? (<>
+                    <div style={{ height:6, borderRadius:3, background:C.g10, overflow:'hidden' }}>
+                      <div style={{ width:`${s.progress}%`, height:'100%', background: s.qualifies ? C.gold : C.muted }} />
+                    </div>
+                    <span style={{ fontSize:10, color:C.muted }}>{s.progress}%</span>
+                  </>) : <span style={{ fontSize:11, color:C.muted2 }}>بدون تارجت</span>}
+                </td>
+                <td style={{ ...td, fontSize:12 }}>
+                  {!s.hasTarget ? <span style={{ color:C.muted2 }}>حساب الإدارة</span>
+                    : s.qualifies ? <span style={{ color:C.gold, fontWeight:700 }}>✅ حقق التارجت</span>
+                    : <span style={{ color:C.muted }}>متبقي {fmt(Math.max(0, s.target - s.collected))}</span>}
+                </td>
+                <td style={{ ...td, fontFamily:'monospace', fontWeight:700, color: (p.closed ? s.accruedCommission : s.projectedCommission) > 0 ? C.gold : C.muted2 }}>
+                  {fmt(p.closed ? s.accruedCommission : s.projectedCommission)}
+                </td>
+                <td style={{ ...td, fontFamily:'monospace', color:C.muted }}>{fmt(s.paid)}</td>
               </tr>
-            </thead>
-            <tbody>
-              {data.leaderboard.map((r, i) => (
-                <tr key={r.id} style={{ borderBottom:`1px solid ${C.border}` }}>
-                  <td style={{ padding:'12px 14px', color:C.muted, fontWeight:700 }}>
-                    {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}
-                  </td>
-                  <td style={{ padding:'12px 14px', color:C.ink, fontWeight:600 }}>{r.name}</td>
-                  <td style={{ padding:'12px 14px', color:C.muted }}>{r.sales}</td>
-                  <td style={{ padding:'12px 14px', color:C.gold, fontFamily:'monospace', fontWeight:700 }}>{fmt(r.total)}</td>
-                  <td style={{ padding:'12px 14px', color:C.purple, fontFamily:'monospace' }}>{fmt(r.paid)}</td>
-                  <td style={{ padding:'12px 14px', color:C.yellow, fontFamily:'monospace' }}>{fmt(r.pending_amt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {data.leaderboard.length === 0 && <EmptyState msg="No commissions this period" C={C} />}
-        </div>
-      )}
+            ))}
+          </tbody>
+        </table>
+      </div>
 
-      {view === 'rules' && (
-        <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:16, overflow:'hidden' }}>
-          <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13 }}>
-            <thead>
-              <tr>
-                {['Employee','Type','Rate','Fixed','Bonus Threshold','Bonus Amount',''].map(h => (
-                  <th key={h} style={{ padding:'11px 14px', textAlign:'left', color:C.muted, fontSize:11, fontWeight:700, textTransform:'uppercase', borderBottom:`1px solid ${C.border}` }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rules.map(r => (
-                <tr key={r.id} style={{ borderBottom:`1px solid ${C.border}` }}>
-                  <td style={{ padding:'11px 14px', color:C.ink }}>{r.employee_name || 'All Employees'}</td>
-                  <td style={{ padding:'11px 14px' }}><Badge status={r.rule_type} C={C} /></td>
-                  <td style={{ padding:'11px 14px', fontFamily:'monospace', color:C.gold }}>{r.rate ? fmtPct(r.rate * 100) : '—'}</td>
-                  <td style={{ padding:'11px 14px', fontFamily:'monospace', color:C.gold }}>{r.fixed_amount > 0 ? fmt(r.fixed_amount) : '—'}</td>
-                  <td style={{ padding:'11px 14px', fontFamily:'monospace', color:C.muted }}>{r.monthly_bonus_threshold ? fmt(r.monthly_bonus_threshold) : '—'}</td>
-                  <td style={{ padding:'11px 14px', fontFamily:'monospace', color:C.purple }}>{r.monthly_bonus_amount ? fmt(r.monthly_bonus_amount) : '—'}</td>
-                  <td style={{ padding:'11px 14px' }}>
-                    <button onClick={() => deleteRule(r.id)} style={{ background:C.redBg, border:'none', borderRadius:6, padding:'3px 9px', color:C.red, fontSize:11, cursor:'pointer' }}>Deactivate</button>
-                  </td>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:10 }}>
+        <div style={{ fontSize:15, fontWeight:800, color:C.ink }}>قيود العمولات لهذا الشهر</div>
+        {selected.length > 0 && (
+          <Btn onClick={() => { setErr(''); setPayForm({ paymentRef:'', method:'bank', date:'' }); setPayModal({ ids: selected, total: selTotal }) }} C={C}>
+            صرف المحدد ({fmt(selTotal)})
+          </Btn>
+        )}
+      </div>
+      <div style={{ background:C.surface, border:`1px solid ${C.border}`, borderRadius:16, overflow:'hidden' }}>
+        <table style={{ width:'100%', borderCollapse:'collapse' }}>
+          <thead><tr>{['','الموظف','النوع','الأساس','المبلغ','القيد','الحالة'].map((h, i) => <th key={i} style={th}>{h}</th>)}</tr></thead>
+          <tbody>
+            {(data.commissions || []).length === 0 && (
+              <tr><td colSpan={7} style={{ ...td, textAlign:'center', color:C.muted }}>
+                {p.closed ? 'لا توجد عمولات مستحقة لهذا الشهر' : 'لا توجد قيود بعد — العمولات تُرحَّل عند إقفال الشهر'}
+              </td></tr>
+            )}
+            {(data.commissions || []).map(c => {
+              const canPay = c.status !== 'paid' && parseFloat(c.final_amount) > 0
+              return (
+                <tr key={c.id}>
+                  <td style={td}>{canPay && <input type="checkbox" checked={selected.includes(c.id)}
+                    onChange={e => setSelected(s => e.target.checked ? [...s, c.id] : s.filter(x => x !== c.id))} />}</td>
+                  <td style={{ ...td, fontWeight:700 }}>{c.employee_name}</td>
+                  <td style={td}>{{ monthly:'عمولة شهرية', bonus:'مكافأة', penalty:'خصم', adjustment:'تعديل' }[c.commission_type] || c.commission_type}</td>
+                  <td style={{ ...td, fontSize:12, color:C.muted }}>{c.commission_type === 'monthly' ? `${(parseFloat(c.rate) * 100).toFixed(0)}% × ${fmt(c.gross_sale_amount)}` : (c.adjustment_reason || '—')}</td>
+                  <td style={{ ...td, fontFamily:'monospace', fontWeight:700, color: parseFloat(c.final_amount) < 0 ? C.red : C.gold }}>{fmt(c.final_amount)}</td>
+                  <td style={{ ...td, fontFamily:'monospace', fontSize:11, color:C.muted }}>{c.entry_number || '—'}</td>
+                  <td style={td}><Badge status={c.status === 'paid' ? 'paid' : 'pending'} C={C} /></td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {rules.length === 0 && <EmptyState msg="No commission rules defined" C={C} />}
-        </div>
-      )}
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
 
-      {/* Adjustment Modal */}
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Add Adjustment" C={C}>
-        <Input label="Employee" value={adjForm.employeeId} onChange={setA('employeeId')} required C={C}
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="مكافأة أو خصم على العمولة" C={C}>
+        <Input label="الموظف" value={adjForm.employeeId} onChange={v => setAdjForm(f => ({ ...f, employeeId:v }))} C={C}
           options={employees.map(e => ({ value:e.id, label:e.name }))} />
-        <Input label="Amount" value={adjForm.amount} onChange={setA('amount')} type="number" required C={C} />
-        <Input label="Type" value={adjForm.type} onChange={setA('type')} C={C}
-          options={['adjustment','bonus','penalty']} />
-        <Input label="Reason" value={adjForm.reason} onChange={setA('reason')} C={C} />
-        <Btn onClick={submitAdj} C={C}>Add Adjustment</Btn>
+        <Input label="النوع" value={adjForm.type} onChange={v => setAdjForm(f => ({ ...f, type:v }))} C={C}
+          options={[{ value:'bonus', label:'مكافأة (تزيد المستحق)' }, { value:'penalty', label:'خصم (ينقص من المستحق غير المصروف)' }]} />
+        <Input label="المبلغ (JOD)" value={adjForm.amount} onChange={v => setAdjForm(f => ({ ...f, amount:v }))} type="number" C={C} />
+        <Input label="السبب" value={adjForm.reason} onChange={v => setAdjForm(f => ({ ...f, reason:v }))} C={C} />
+        {err && <div style={{ color:C.red, fontSize:13, marginBottom:12 }}>{err}</div>}
+        <Btn onClick={submitAdj} disabled={busy} C={C}>حفظ</Btn>
       </Modal>
 
-      {/* Rule Modal */}
-      <Modal open={ruleModal} onClose={() => setRuleModal(false)} title="Commission Rule" C={C}>
-        <Input label="Employee (blank = all)" value={ruleForm.employeeId} onChange={setR('employeeId')} C={C}
-          options={[{value:'',label:'All Employees'},...employees.map(e => ({ value:e.id, label:e.name }))]} />
-        <Input label="Rule Type" value={ruleForm.ruleType} onChange={setR('ruleType')} C={C}
-          options={['percentage','fixed','tiered']} />
-        {ruleForm.ruleType === 'percentage' && <Input label="Rate (e.g. 0.05 = 5%)" value={ruleForm.rate} onChange={setR('rate')} type="number" C={C} />}
-        {ruleForm.ruleType === 'fixed'      && <Input label="Fixed Amount" value={ruleForm.fixedAmount} onChange={setR('fixedAmount')} type="number" C={C} />}
-        <Input label="Monthly Bonus Threshold" value={ruleForm.monthlyBonusThreshold} onChange={setR('monthlyBonusThreshold')} type="number" C={C} />
-        <Input label="Monthly Bonus Amount"    value={ruleForm.monthlyBonusAmount}    onChange={setR('monthlyBonusAmount')}    type="number" C={C} />
-        <Input label="Notes" value={ruleForm.notes} onChange={setR('notes')} C={C} />
-        <Btn onClick={submitRule} C={C}>Save Rule</Btn>
+      <Modal open={!!payModal} onClose={() => setPayModal(null)} title={`صرف عمولات — ${payModal ? fmt(payModal.total) : ''}`} C={C}>
+        <Input label="الحساب الذي صُرف منه" value={payForm.method} onChange={v => setPayForm(f => ({ ...f, method:v }))} C={C} options={PAYMENT_METHODS} />
+        <Input label="تاريخ الصرف" value={payForm.date} onChange={v => setPayForm(f => ({ ...f, date:v }))} type="date" C={C} />
+        <Input label="رقم المرجع (اختياري)" value={payForm.paymentRef} onChange={v => setPayForm(f => ({ ...f, paymentRef:v }))} C={C} />
+        <div style={{ fontSize:11, color:C.muted2, marginBottom:12 }}>القيد: من ح/ العمولات المستحقة — إلى ح/ النقدية أو البنك.</div>
+        {err && <div style={{ color:C.red, fontSize:13, marginBottom:12 }}>{err}</div>}
+        <Btn onClick={submitPay} disabled={busy} C={C}>تأكيد الصرف</Btn>
       </Modal>
     </div>
   )
@@ -2304,6 +2396,13 @@ function LedgerTab({ C }) {
   const [aPages, setAPages] = useState(1)
   const [aPage, setAPage] = useState(1)
   const [loading, setLoading] = useState(true)
+  const [integrity, setIntegrity] = useState(null)
+
+  async function runIntegrity() {
+    setIntegrity({ running: true })
+    const r = await fetch('/api/finance/reports?type=integrity')
+    setIntegrity(await r.json().catch(() => ({ ok: false, issues: ['تعذر الفحص'] })))
+  }
   const load = useCallback(async () => {
     setLoading(true)
     if (view === 'accounts') {
@@ -2337,7 +2436,17 @@ function LedgerTab({ C }) {
   return (
     <div style={{ padding:28 }}>
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:20 }}>
-        <div style={{ fontSize:20, fontWeight:800, color:C.ink }}>Ledger & Accounting</div>
+        <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+          <div style={{ fontSize:20, fontWeight:800, color:C.ink }}>Ledger & Accounting</div>
+          <button onClick={runIntegrity} style={{ padding:'6px 12px', borderRadius:8, fontSize:12, fontWeight:700, cursor:'pointer', background:C.g10, color:C.gold, border:`1px solid ${C.border}` }}>
+            {integrity?.running ? '...' : '🩺 فحص سلامة الدفاتر'}
+          </button>
+          {integrity && !integrity.running && (
+            <span style={{ fontSize:12, color: integrity.ok ? C.gold : C.red, maxWidth:520 }}>
+              {integrity.ok ? '✅ كل القيود متوازنة، الأرصدة مطابقة للدفتر، وكل عملية لها قيد' : '⚠️ ' + (integrity.issues || []).join(' · ')}
+            </span>
+          )}
+        </div>
         <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
           {[
             { id:'accounts',       label:'📂 الحسابات' },

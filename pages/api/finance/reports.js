@@ -1,5 +1,5 @@
 import { requireAuth } from '../../../lib/auth'
-import { getPLReport, getCashFlowReport, getAuditLog, getAccounts, getJournalEntries, getBalanceSheet, getTrialBalance, getAccountStatement } from '../../../lib/finance-db'
+import { getPLReport, getCashFlowReport, getAuditLog, getAccounts, getJournalEntries, getBalanceSheet, getTrialBalance, getAccountStatement, checkLedgerIntegrity } from '../../../lib/finance-db'
 
 async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).end()
@@ -8,7 +8,8 @@ async function handler(req, res) {
 
   try {
     if (type === 'pl')            return res.status(200).json(await getPLReport({ dateFrom, dateTo }))
-    if (type === 'cashflow')      return res.status(200).json(await getCashFlowReport({ year, month }))
+    if (type === 'cashflow')      return res.status(200).json(await getCashFlowReport({ year, month, dateFrom, dateTo }))
+    if (type === 'integrity')     return res.status(200).json(await checkLedgerIntegrity())
     if (type === 'audit')         return res.status(200).json(await getAuditLog({ page: parseInt(page)||1, limit: parseInt(limit)||50 }))
     if (type === 'accounts')      return res.status(200).json({ accounts: await getAccounts() })
     if (type === 'balance_sheet') return res.status(200).json(await getBalanceSheet({ asOfDate }))

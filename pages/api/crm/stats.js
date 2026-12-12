@@ -1,5 +1,6 @@
 import { requireAuth } from '../../../lib/auth'
 import { neon } from '@neondatabase/serverless'
+import { getTargetSnapshot } from '../../../lib/sales-db'
 
 const sql = neon(process.env.DATABASE_URL || process.env.POSTGRES_URL)
 
@@ -20,6 +21,7 @@ async function handler(req, res) {
     salesToday, salesMonth,
     empStats,
     recentSales,
+    snapshot,
   ] = await Promise.all([
     sql`SELECT COUNT(*)::int AS n FROM leads`,
     sql`SELECT status, COUNT(*)::int AS n FROM leads GROUP BY status ORDER BY n DESC`,
@@ -31,19 +33,22 @@ async function handler(req, res) {
     sql`SELECT COUNT(*)::int AS n FROM sale_records WHERE sale_date = ${today} AND sale_status != 'cancelled'`,
     sql`SELECT COUNT(*)::int AS n FROM sale_records WHERE EXTRACT(YEAR FROM sale_date)=${y} AND EXTRACT(MONTH FROM sale_date)=${m} AND sale_status != 'cancelled'`,
     sql`
-      SELECT e.id, e.name, e.username, e.monthly_target,
-        COUNT(DISTINCT l.id)::int AS total_leads,
-        COUNT(DISTINCT l.id) FILTER (WHERE l.status = 'closed_sale')::int AS closed_leads,
-        COALESCE(SUM(sr.amount_paid) FILTER (WHERE EXTRACT(YEAR FROM sr.sale_date)=${y} AND EXTRACT(MONTH FROM sr.sale_date)=${m} AND sr.sale_status != 'cancelled'), 0)::numeric AS rev_month,
-        COUNT(DISTINCT cl.id) FILTER (WHERE cl.created_at >= ${monthStart} AND cl.created_at < ${monthEnd})::int AS calls_month
+      -- One sub-query per figure: joining leads × sale_records × call_logs in a
+      -- single GROUP BY multiplied the revenue by the number of leads and calls.
+      SELECT e.id, e.name, e.username,
+        (SELECT COUNT(*) FROM leads l WHERE l.employee_id = e.id)::int AS total_leads,
+        (SELECT COUNT(*) FROM leads l WHERE l.employee_id = e.id AND l.status = 'closed_sale')::int AS closed_leads,
+        (SELECT COALESCE(SUM(sr.amount_paid), 0) FROM sale_records sr
+          WHERE sr.employee_id = e.id AND sr.sale_status != 'cancelled'
+            AND EXTRACT(YEAR FROM sr.sale_date) = ${y} AND EXTRACT(MONTH FROM sr.sale_date) = ${m})::numeric AS rev_month,
+        (SELECT COUNT(*) FROM call_logs cl
+          WHERE cl.employee_id = e.id AND cl.created_at >= ${monthStart} AND cl.created_at < ${monthEnd})::int AS calls_month
       FROM employees e
-      LEFT JOIN leads l ON l.employee_id = e.id
-      LEFT JOIN sale_records sr ON sr.employee_id = e.id
-      LEFT JOIN call_logs cl ON cl.employee_id = e.id
       WHERE e.deleted_at IS NULL
-      GROUP BY e.id ORDER BY rev_month DESC
+      ORDER BY rev_month DESC
     `,
     sql`SELECT sr.student_name, sr.amount_paid, sr.sale_date, sr.package_name, e.name AS employee_name FROM sale_records sr LEFT JOIN employees e ON e.id = sr.employee_id ORDER BY sr.created_at DESC LIMIT 10`,
+    getTargetSnapshot(),
   ])
 
   return res.status(200).json({
@@ -59,11 +64,10 @@ async function handler(req, res) {
     salesMonth: salesMonth[0].n,
     employeeStats: empStats.map(r => ({
       id: r.id, name: r.name, username: r.username,
-      monthlyTarget: r.monthly_target || 0,
       totalLeads: r.total_leads, closedLeads: r.closed_leads,
       revenueMonth: parseFloat(r.rev_month) || 0,
       callsMonth: r.calls_month,
-      targetProgress: r.monthly_target > 0 ? Math.min(Math.round((parseFloat(r.rev_month) / r.monthly_target) * 100), 100) : 0,
+      ...snapshot(r.id), // monthlyTarget, collectedThisMonth, targetProgress, projectedCommission…
     })),
     recentSales,
   })

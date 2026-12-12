@@ -40,4 +40,9 @@ async function handler(req, res) {
   return res.status(405).end()
 }
 
-export default requireAuth(handler, 'admin')
+async function safeHandler(req, res) {
+  try { return await handler(req, res) }
+  catch (e) { console.error('[finance/withdrawals]', e.message); return res.status(400).json({ error: e.message }) }
+}
+
+export default requireAuth(safeHandler, 'admin')

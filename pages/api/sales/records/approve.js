@@ -62,15 +62,20 @@ async function handler(req, res) {
       studentAccountExisting: accountExisting,
     })
 
-    // Finance sync (best-effort)
+    // Finance: invoice + journal entry + receipt. The approval itself stands even
+    // if posting fails (e.g. the sale date is in a closed month); the admin is told
+    // so the sale can be entered from the finance screen.
+    let financeError = null
     try {
       await recordSaleInFinance(record, req.user.username)
     } catch (fe) {
+      financeError = fe.message
       console.error('[approve] finance sync failed:', fe.message)
     }
 
     return res.status(200).json({
       record,
+      financeError,
       studentAccount: {
         username: normalized,
         password: normalized,

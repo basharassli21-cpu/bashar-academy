@@ -915,7 +915,6 @@ function SalesTeamTab({ lang }) {
   const [leadsByEmployee, setLeadsByEmployee] = useState({})
   const [leadForm, setLeadForm] = useState({ customerName: '', phone: '' })
   const [leadSaving, setLeadSaving] = useState(false)
-  const [targetEdits, setTargetEdits] = useState({})
 
   async function fetchEmployees() {
     const res = await fetch('/api/admin/employees')
@@ -949,14 +948,6 @@ function SalesTeamTab({ lang }) {
     if (!confirm(lang === 'ar' ? 'حذف هذا الموظف من النظام؟ عملاؤه بيرجعوا للأوبين سي، ومبيعاته بتضل محفوظة بالمالية.' : 'Remove this employee? Their leads go back to OpenC; their sales stay in finance.')) return
     const res = await fetch(`/api/admin/employees?id=${id}`, { method: 'DELETE' })
     if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.error || 'Error') }
-    fetchEmployees()
-  }
-
-  async function saveTarget(id) {
-    const monthlyTarget = Number(targetEdits[id])
-    if (Number.isNaN(monthlyTarget)) return
-    await fetch('/api/admin/employees', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, monthlyTarget }) })
-    setTargetEdits(t => { const n = { ...t }; delete n[id]; return n })
     fetchEmployees()
   }
 
@@ -1001,7 +992,7 @@ function SalesTeamTab({ lang }) {
           <input placeholder={lang === 'ar' ? 'الاسم الكامل' : 'Full name'} value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} style={inputStyle} />
           <input placeholder={lang === 'ar' ? 'اسم المستخدم' : 'Username'} value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} style={inputStyle} />
           <input type="password" placeholder={lang === 'ar' ? 'كلمة المرور' : 'Password'} value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} style={inputStyle} />
-          <input type="number" min="0" placeholder={lang === 'ar' ? 'الهدف الشهري (JOD)' : 'Monthly target (JOD)'} value={form.monthlyTarget} onChange={e => setForm(f => ({ ...f, monthlyTarget: e.target.value }))} style={inputStyle} />
+          <p style={{ color: C.silver, fontSize: '11.5px', alignSelf: 'center' }}>{lang === 'ar' ? '🎯 التارجت ثابت: 1000 دينار مقبوض شهرياً' : '🎯 Fixed target: 1,000 JOD collected / month'}</p>
           {error && <p style={{ color: C.red, fontSize: '12px', gridColumn: '1 / -1' }}>{error}</p>}
           <button type="submit" disabled={saving} style={{
             gridColumn: '1 / -1', padding: '10px', borderRadius: '10px', border: 'none',
@@ -1031,16 +1022,9 @@ function SalesTeamTab({ lang }) {
                   <div style={{ display: 'flex', gap: '14px', fontSize: '11.5px', color: C.silver, flexWrap: 'wrap' }}>
                     <span>{lang === 'ar' ? 'إيراد الشهر' : 'Month Rev'}: <b style={{ color: C.emerald }}>{(emp.stats.revenueThisMonth || 0).toFixed(0)} JOD</b></span>
                     <span>{lang === 'ar' ? 'مكالمات' : 'Calls'}: <b style={{ color: C.gold }}>{emp.stats.totalCalls}</b></span>
-                    <span>{lang === 'ar' ? 'الإنجاز' : 'Progress'}: <b style={{ color: C.purple }}>{emp.stats.targetProgress}%</b></span>
+                    {emp.stats.hasTarget && <span>{lang === 'ar' ? 'المقبوض' : 'Collected'}: <b style={{ color: C.emerald }}>{(emp.stats.collectedThisMonth || 0).toFixed(0)} / {emp.stats.monthlyTarget}</b></span>}
+                    {emp.stats.hasTarget && <span>{lang === 'ar' ? 'الإنجاز' : 'Progress'}: <b style={{ color: C.purple }}>{emp.stats.targetProgress}%</b></span>}
                   </div>
-                  <input
-                    type="number" min="0"
-                    value={targetEdits[emp.id] ?? emp.monthlyTarget}
-                    onChange={e => setTargetEdits(t => ({ ...t, [emp.id]: e.target.value }))}
-                    onBlur={() => targetEdits[emp.id] !== undefined && saveTarget(emp.id)}
-                    title={lang === 'ar' ? 'الهدف الشهري (JOD)' : 'Monthly target (JOD)'}
-                    style={{ width: '80px', background: C.navy, border: `1px solid ${C.g20}`, borderRadius: '8px', padding: '6px 8px', color: C.white, fontSize: '12px', outline: 'none' }}
-                  />
                   <button onClick={() => toggleExpand(emp.id)} style={{ background: C.g10, border: `1px solid ${C.g20}`, borderRadius: '8px', color: C.gold, padding: '6px 12px', fontSize: '11.5px', fontWeight: '700', cursor: 'pointer' }}>
                     {expandedId === emp.id ? (lang === 'ar' ? 'إغلاق' : 'Close') : (lang === 'ar' ? 'العملاء المحتملون' : 'Leads')}
                   </button>
